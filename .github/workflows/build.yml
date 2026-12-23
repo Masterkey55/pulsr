@@ -40,13 +40,26 @@ jobs:
           cd "$RUNNER_TEMP"
           mkdir -p Payload
           cp -R Pulsr.xcarchive/Products/Applications/Pulsr.app Payload/
+          test -d Payload/Pulsr.app/Watch
           zip -qry Pulsr-unsigned.ipa Payload
-          ls -lh Pulsr-unsigned.ipa
+
+          # SideStore appends the team ID to the iPhone app's bundle ID but does not
+          # update the embedded watch app, so iOS rejects the install. This variant
+          # leaves the watch app out.
+          rm -rf Payload/Pulsr.app/Watch
+          zip -qry Pulsr-iphone-only-unsigned.ipa Payload
+          ls -lh ./*.ipa
 
       - uses: actions/upload-artifact@v4
         with:
           name: Pulsr-unsigned-ipa
           path: ${{ runner.temp }}/Pulsr-unsigned.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pulsr-iphone-only-unsigned-ipa
+          path: ${{ runner.temp }}/Pulsr-iphone-only-unsigned.ipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
