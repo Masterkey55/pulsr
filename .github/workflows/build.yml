@@ -2,6 +2,7 @@ name: Build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -49,6 +50,38 @@ jobs:
           rm -rf Payload/Pulsr.app/Watch
           zip -qry Pulsr-iphone-only-unsigned.ipa Payload
           ls -lh ./*.ipa
+
+      - name: Verify IPA contents
+        run: |
+          rm -rf "$RUNNER_TEMP/verify"
+          mkdir "$RUNNER_TEMP/verify"
+          cd "$RUNNER_TEMP/verify"
+          unzip -q ../Pulsr-unsigned.ipa
+          PHONE=Payload/Pulsr.app
+          WATCH=$PHONE/Watch/PulsrWatch.app
+          for APP in "$PHONE" "$WATCH"; do
+            echo "== $APP"
+            for KEY in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion MinimumOSVersion \
+              CFBundleSupportedPlatforms UIDeviceFamily CFBundleIcons NSHealthShareUsageDescription \
+              WKApplication WKCompanionAppBundleIdentifier; do
+              echo "$KEY: $(plutil -extract "$KEY" json -o - "$APP/Info.plist" 2>/dev/null || plutil -extract "$KEY" raw -o - "$APP/Info.plist" 2>/dev/null || echo '(absent)')"
+            done
+            BIN="$APP/$(plutil -extract CFBundleExecutable raw -o - "$APP/Info.plist")"
+            lipo -archs "$BIN"
+            xcrun vtool -show-build "$BIN" | grep -E "platform|minos|sdk"
+            codesign -dv "$APP" 2>&1 | head -3 || true
+            ls -l "$APP"
+          done
+
+          # iOS refuses the install, or never pushes the app to the watch, if these do not hold.
+          PHONE_ID=$(plutil -extract CFBundleIdentifier raw -o - "$PHONE/Info.plist")
+          WATCH_ID=$(plutil -extract CFBundleIdentifier raw -o - "$WATCH/Info.plist")
+          COMPANION=$(plutil -extract WKCompanionAppBundleIdentifier raw -o - "$WATCH/Info.plist")
+          test "$COMPANION" = "$PHONE_ID"
+          test "$WATCH_ID" = "$PHONE_ID.watchkitapp"
+          test "$(plutil -extract WKApplication raw -o - "$WATCH/Info.plist")" = true
+          WATCH_BIN="$WATCH/$(plutil -extract CFBundleExecutable raw -o - "$WATCH/Info.plist")"
+          lipo "$WATCH_BIN" -verify_arch arm64_32 arm64
 
       - uses: actions/upload-artifact@v4
         with:
