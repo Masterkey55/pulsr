@@ -5,10 +5,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Save the IPA of this finished run instead of building again (optional)"
+        required: false
 
 jobs:
   ios:
     name: Unsigned IPA
+    if: ${{ !inputs.run_id }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -105,11 +110,12 @@ jobs:
   # commits the verified IPA to ipa/ on the branch it runs on.
   save:
     name: Save IPA to repository
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.run_id || needs.ios.result == 'success') }}
     needs: ios
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
 
@@ -117,6 +123,8 @@ jobs:
         with:
           name: Pulsr-unsigned-ipa
           path: ipa
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Commit IPA
         run: |
