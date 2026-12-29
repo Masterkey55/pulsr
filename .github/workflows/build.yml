@@ -100,3 +100,33 @@ jobs:
         with:
           name: xcodebuild-log
           path: ${{ runner.temp }}/xcodebuild.log
+
+  # Artifacts cannot be downloaded from the GitHub mobile app. A manual run also
+  # commits the verified IPA to ipa/ on the branch it runs on.
+  save:
+    name: Save IPA to repository
+    if: github.event_name == 'workflow_dispatch'
+    needs: ios
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pulsr-unsigned-ipa
+          path: ipa
+
+      - name: Commit IPA
+        run: |
+          ls -l ipa
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ipa/Pulsr-unsigned.ipa
+          if git diff --cached --quiet; then
+            echo "IPA unchanged"
+          else
+            git commit -m "Update unsigned IPA"
+            git push
+          fi
