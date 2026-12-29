@@ -1,0 +1,102 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  ios:
+    name: Unsigned IPA
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode 26
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Archive (no code signing)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project Pulsr.xcodeproj \
+            -scheme Pulsr \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Pulsr.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: .*deprecated|\*\* ARCHIVE" || true
+          test -d "$RUNNER_TEMP/Pulsr.xcarchive/Products/Applications/Pulsr.app"
+
+      - name: Package IPA
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p Payload
+          cp -R Pulsr.xcarchive/Products/Applications/Pulsr.app Payload/
+          test -d Payload/Pulsr.app/Watch
+          zip -qry Pulsr-unsigned.ipa Payload
+
+          # SideStore appends the team ID to the iPhone app's bundle ID but does not
+          # update the embedded watch app, so iOS rejects the install. This variant
+          # leaves the watch app out.
+          rm -rf Payload/Pulsr.app/Watch
+          zip -qry Pulsr-iphone-only-unsigned.ipa Payload
+          ls -lh ./*.ipa
+
+      - name: Verify IPA contents
+        run: |
+          rm -rf "$RUNNER_TEMP/verify"
+          mkdir "$RUNNER_TEMP/verify"
+          cd "$RUNNER_TEMP/verify"
+          unzip -q ../Pulsr-unsigned.ipa
+          PHONE=Payload/Pulsr.app
+          WATCH=$PHONE/Watch/PulsrWatch.app
+          for APP in "$PHONE" "$WATCH"; do
+            echo "== $APP"
+            for KEY in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion MinimumOSVersion \
+              CFBundleSupportedPlatforms UIDeviceFamily CFBundleIcons NSHealthShareUsageDescription \
+              WKApplication WKCompanionAppBundleIdentifier; do
+              echo "$KEY: $(plutil -extract "$KEY" json -o - "$APP/Info.plist" 2>/dev/null || plutil -extract "$KEY" raw -o - "$APP/Info.plist" 2>/dev/null || echo '(absent)')"
+            done
+            BIN="$APP/$(plutil -extract CFBundleExecutable raw -o - "$APP/Info.plist")"
+            lipo -archs "$BIN"
+            xcrun vtool -show-build "$BIN" | grep -E "platform|minos|sdk"
+            codesign -dv "$APP" 2>&1 | head -3 || true
+            ls -l "$APP"
+          done
+
+          # iOS refuses the install, or never pushes the app to the watch, if these do not hold.
+          PHONE_ID=$(plutil -extract CFBundleIdentifier raw -o - "$PHONE/Info.plist")
+          WATCH_ID=$(plutil -extract CFBundleIdentifier raw -o - "$WATCH/Info.plist")
+          COMPANION=$(plutil -extract WKCompanionAppBundleIdentifier raw -o - "$WATCH/Info.plist")
+          test "$COMPANION" = "$PHONE_ID"
+          test "$WATCH_ID" = "$PHONE_ID.watchkitapp"
+          test "$(plutil -extract WKApplication raw -o - "$WATCH/Info.plist")" = true
+          WATCH_BIN="$WATCH/$(plutil -extract CFBundleExecutable raw -o - "$WATCH/Info.plist")"
+          lipo "$WATCH_BIN" -verify_arch arm64_32 arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pulsr-unsigned-ipa
+          path: ${{ runner.temp }}/Pulsr-unsigned.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pulsr-iphone-only-unsigned-ipa
+          path: ${{ runner.temp }}/Pulsr-iphone-only-unsigned.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
